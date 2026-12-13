@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>陰影貼圖實驗室 Shadow Mapping Lab</title>
+<style>
+:root{--bg:#14161c;--card:#1e222d;--ink:#e8eaf2;--mut:#9aa3b8;--acc:#ffb84d;--acc2:#5ec8e6;--line:#333a4d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Noto Sans TC",sans-serif;line-height:1.55}
+main{max-width:1080px;margin:0 auto;padding:16px 14px 40px}
+h1{font-size:1.5rem;margin:.2em 0}
+.sub{color:var(--mut);margin:.2em 0 14px}
+.grid{display:grid;gap:14px}
+@media(min-width:860px){.grid{grid-template-columns:1.55fr 1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+canvas{width:100%;height:auto;display:block;border-radius:10px;background:#0c0e13;touch-action:none}
+label{display:block;font-size:.9rem;color:var(--mut);margin:10px 0 2px}
+label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+select{width:100%;padding:8px;border-radius:8px;background:#12151d;color:var(--ink);border:1px solid var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+button{background:#2a3042;color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:8px 14px;cursor:pointer;font-size:.92rem}
+button:hover,button.on{background:var(--acc);color:#1a1206;border-color:var(--acc)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;text-align:center}
+.stats div{background:#12151d;border-radius:10px;padding:8px 4px}
+.stats b{display:block;font-size:1.1rem;color:var(--acc2);font-variant-numeric:tabular-nums}
+.stats span{font-size:.78rem;color:var(--mut)}
+.note{color:var(--mut);font-size:.88rem}
+footer{color:var(--mut);font-size:.82rem;border-top:1px solid var(--line);margin-top:22px;padding-top:12px}
+code{color:var(--acc2)}
+</style>
+</head>
+<body>
+<main>
+<h1>🌑 陰影貼圖實驗室</h1>
+<p class="sub">軟體渲染的 Shadow Mapping：先從光源視角把場景深度寫進 depth map，再逐像素把地面片段深度與貼圖比較。拖曳主畫面可移動光源方向。</p>
+<div class="grid">
+<section class="card">
+<canvas id="scene" width="640" height="640" aria-label="陰影場景（俯視地面）"></canvas>
+<div class="stats">
+<div><b id="stAcne">–</b><span>痤瘡 acne 面積 %（無遮擋區誤判陰影）</span></div>
+<div><b id="stShadow">–</b><span>陰影覆蓋 %（地面）</span></div>
+<div><b id="stTexel">–</b><span>每 texel 世界尺寸</span></div>
+</div>
+<p class="note">俯視圖：方塊為遮擋物（高度以亮度表示），地面明暗為陰影係數。黃色箭頭為光線水平投影方向。</p>
+</section>
+<section class="card">
+<div class="row" role="group" aria-label="預設">
+<button data-preset="acne">痤瘡示範</button>
+<button data-preset="balanced">平衡設定</button>
+<button data-preset="peter">Peter-panning</button>
+</div>
+<label>光源方位角 azimuth <b id="vAz"></b></label>
+<input id="rngAz" type="range" min="-180" max="180" step="1" value="35">
+<label>光源仰角 elevation <b id="vEl"></b></label>
+<input id="rngEl" type="range" min="12" max="85" step="1" value="48">
+<label>深度偏移 bias <b id="vBias"></b></label>
+<input id="rngBias" type="range" min="0" max="0.8" step="0.005" value="0.06">
+<label>斜率縮放 bias（slope-scaled）<b id="vSlope"></b></label>
+<input id="rngSlope" type="range" min="0" max="3" step="0.05" value="0">
+<label>PCF 核心（Percentage-Closer Filtering）</label>
+<select id="selPcf">
+<option value="0">1×1（無 PCF，硬邊）</option>
+<option value="1" selected>3×3 PCF</option>
+<option value="2">5×5 PCF</option>
+</select>
+<label>陰影貼圖解析度</label>
+<select id="selRes">
+<option value="32">32 × 32（很粗）</option>
+<option value="64">64 × 64</option>
+<option value="128" selected>128 × 128</option>
+<option value="256">256 × 256</option>
+<option value="512">512 × 512（細）</option>
+</select>
+<label><input id="chkDepth" type="checkbox" checked style="width:auto"> 顯示光源視角 depth map</label>
+<canvas id="depth" width="320" height="320" aria-label="深度貼圖"></canvas>
+<p class="note">Depth map：越亮＝離光源越近（遮擋物頂面），越暗＝越遠。比較規則：<code>fragDepth − bias &gt; storedDepth</code> 時判定在陰影中。bias 太小 → 地面與自己比較時因 texel 離散化產生條紋痤瘡（acne）；bias 太大 → 陰影與物體脫離、縮小（peter-panning）。PCF 對鄰近 texel 的比較結果取平均，柔化邊緣但不消除痤瘡根源。</p>
+<p class="note">⚠️ 近似說明：本頁為教學用軟體實作——方向光（正交投影）、地面為平面、遮擋物為軸對齊方塊（AABB），depth map 以 texel 中心光線求交取樣，地面以格點取樣呈現；真實 GPU 還涉及透視除法、深度精度（浮點/定點）、面剔除與 normal offset 等因素，此處未完整模擬。</p>
+</section>
+</div>
+<footer>免責聲明：本網站為非營利教育／資訊用途的互動示範，模擬結果為簡化模型之近似，不保證與任何真實渲染引擎的輸出一致，請勿作為工程決策的唯一依據。</footer>
+</main>
+<script>
+"use strict";
+/* ---------- 向量與光源空間 ---------- */
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const dot=(a,b)=>a.x*b.x+a.y*b.y+a.z*b.z;
+const cross=(a,b)=>({x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x});
+const norm=a=>{const l=Math.hypot(a.x,a.y,a.z)||1;return{x:a.x/l,y:a.y/l,z:a.z/l};};
+
+/* azimuth/elevation（度）→ L：由表面指向光源的單位向量；建立正交基底 right/up */
+function lightBasis(azDeg,elDeg){
+  const az=azDeg*Math.PI/180, el=clamp(elDeg,1,89)*Math.PI/180;
+  const L={x:Math.cos(el)*Math.sin(az),y:Math.sin(el),z:Math.cos(el)*Math.cos(az)};
+  const worldUp=Math.abs(L.y)>0.999?{x:0,y:0,z:1}:{x:0,y:1,z:0};
+  const right=norm(cross(worldUp,L));
+  const up=cross(L,right);
+  return{L,right,up};
+}
+/* 世界座標 → 光源空間：u/v 為正交投影座標，depth 越大離光源越遠 */
+function worldToLight(p,basis){
+  return{u:dot(p,basis.right),v:dot(p,basis.up),depth:-dot(p,basis.L)};
+}
+function lightToWorld(u,v,depth,basis){
+  const d=-depth;
+  return{
+    x:basis.right.x*u+basis.up.x*v+basis.L.x*d,
+    y:basis.right.y*u+basis.up.y*v+basis.L.y*d,
+    z:basis.right.z*u+basis.up.z*v+basis.L.z*d};
+}
+
+/* ---------- 場景：地面 y=0 + AABB 遮擋物 ---------- */
+const EXTENT=10; /* 光源正交視錐半寬（世界單位），場景地面 16×16 */
+const DEFAULT_BOXES=[
+  {minX:-4.6,maxX:-1.8,minZ:-3.4,maxZ:-0.8,h:2.6},
+  {minX:0.6,maxX:3.2,minZ:-4.4,maxZ:-2.0,h:1.5},
+  {minX:1.4,maxX:4.4,minZ:0.8,maxZ:3.6,h:3.4},
+  {minX:-4.2,maxX:-2.4,minZ:2.2,maxZ:4.6,h:1.1}
+];
+/* 光線（origin, dir 單位向量）與 AABB 求交，回傳最近 t 或 Infinity */
+function rayAABB(o,d,box){
+  let tmin=0,tmax=Infinity;
+  const axes=[["x",box.minX,box.maxX],["y",0,box.h],["z",box.minZ,box.maxZ]];
+  for(const[ax,lo,hi]of axes){
+    if(Math.abs(d[ax])<1e-12){if(o[ax]<lo||o[ax]>hi)return Infinity;}
+    else{
+      let t1=(lo-o[ax])/d[ax],t2=(hi-o[ax])/d[ax];
+      if(t1>t2){const t=t1;t1=t2;t2=t;}
+      if(t1>tmin)tmin=t1;
+      if(t2<tmax)tmax=t2;
+      if(tmin>tmax)return Infinity;
+    }
+  }
+  return tmin;
+}
+/* 從光源方向沿 -L 發射光線，命中遮擋物或地面，回傳 depth（=-dot(hit,L)） */
+function castDepth(u,v,basis,boxes){
+  const FAR=40;
+  const o=lightToWorld(u,v,-FAR,basis); /* depth=-FAR：遠在光源那一側 */
+  const d={x:-basis.L.x,y:-basis.L.y,z:-basis.L.z};
+  let bestT=Infinity;
+  for(const b of boxes){const t=rayAABB(o,d,b);if(t<bestT)bestT=t;}
+  if(d.y<-1e-12){const tg=-o.y/d.y;if(tg>0&&tg<bestT)bestT=tg;}
+  if(!isFinite(bestT))return FAR;
+  const hit={x:o.x+d.x*bestT,y:o.y+d.y*bestT,z:o.z+d.z*bestT};
+  return -dot(hit,basis.L);
+}
+/* 建立 depth map：每 texel 以中心光線取樣（這正是痤瘡的離散化來源） */
+function buildDepthMap(basis,boxes,res,extent){
+  extent=extent||EXTENT;
+  const map=new Float32Array(res*res);
+  const texel=2*extent/res;
+  for(let j=0;j<res;j++)for(let i=0;i<res;i++){
+    const u=-extent+(i+0.5)*texel;
+    const v=extent-(j+0.5)*texel; /* v 向上，列索引向下 */
+    map[j*res+i]=castDepth(u,v,basis,boxes);
+  }
+  return{map,res,extent,texel};
+}
+/* 單一 texel 比較：回傳 1=陰影中、0=受光 */
+function compareDepth(fragDepth,storedDepth,bias){
+  return (fragDepth-bias>storedDepth)?1:0;
+}
+/* PCF：對 (2r+1)^2 個鄰近 texel 的比較結果取平均 → 陰影係數 0..1 */
+function sampleShadow(dm,u,v,fragDepth,bias,pcfRadius){
+  const{map,res,extent,texel}=dm;
+  const ci=Math.floor((u+extent)/texel), cj=Math.floor((extent-v)/texel);
+  let sum=0,n=0;
+  for(let dj=-pcfRadius;dj<=pcfRadius;dj++)for(let di=-pcfRadius;di<=pcfRadius;di++){
+    const i=clamp(ci+di,0,res-1), j=clamp(cj+dj,0,res-1);
+    sum+=compareDepth(fragDepth,map[j*res+i],bias);n++;
+  }
+  return sum/n;
+}
+/* 地面格點陰影係數；同時統計痤瘡（真實應受光卻判陰影）與覆蓋率。
+   真值以「光線是否被遮擋物擋住」解析判定，僅供量測，不參與渲染。 */
+function groundTruthShadow(p,basis,boxes){
+  const o={x:p.x+basis.L.x*1e-4,y:p.y+basis.L.y*1e-4,z:p.z+basis.L.z*1e-4};
+  for(const b of boxes)if(isFinite(rayAABB(o,basis.L,b)))return 1;
+  return 0;
+}
+function renderGround(basis,boxes,dm,opts){
+  const N=opts.grid||128, half=8;
+  const cell=2*half/N;
+  const shade=new Float32Array(N*N);
+  let acne=0,litTruth=0,shadowCells=0,groundCells=0;
+  /* slope-scaled bias：地面法線 (0,1,0)，依光線入射角放大 */
+  const slopeBias=(opts.slope||0)*dm.texel*Math.tan(Math.acos(clamp(basis.L.y,0,1)));
+  const bias=opts.bias+slopeBias;
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+    const x=-half+(i+0.5)*cell, z=-half+(j+0.5)*cell;
+    const inside=boxes.some(b=>x>=b.minX&&x<=b.maxX&&z>=b.minZ&&z<=b.maxZ);
+    if(inside){shade[j*N+i]=-1;continue;}
+    const p={x,y:0,z};
+    const ls=worldToLight(p,basis);
+    const s=sampleShadow(dm,ls.u,ls.v,ls.depth,bias,opts.pcf||0);
+    shade[j*N+i]=s;
+    groundCells++;
+    if(s>0.5)shadowCells++;
+    const truth=groundTruthShadow(p,basis,boxes);
+    if(truth===0){litTruth++;if(s>0.5)acne++;}
+  }
+  return{shade,N,half,acneRate:litTruth?acne/litTruth:0,
+         shadowRate:groundCells?shadowCells/groundCells:0,biasUsed:bias};
+}
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+const state={az:35,el:48,bias:0.06,slope:0,pcf:1,res:128,boxes:DEFAULT_BOXES,last:null,lastDm:null};
+const PRESETS={
+  acne:{az:35,el:38,bias:0,slope:0,pcf:0,res:64},
+  balanced:{az:35,el:48,bias:0.06,slope:0.5,pcf:1,res:256},
+  peter:{az:35,el:48,bias:0.8,slope:0,pcf:1,res:128}
+};
+function getCtx(c){try{return c&&c.getContext?c.getContext("2d"):null;}catch(e){return null;}}
+function draw(){
+  const basis=lightBasis(state.az,state.el);
+  const dm=buildDepthMap(basis,state.boxes,state.res);
+  const r=renderGround(basis,state.boxes,dm,{bias:state.bias,slope:state.slope,pcf:state.pcf,grid:160});
+  state.last=r;state.lastDm=dm;
+  $("stAcne").textContent=(r.acneRate*100).toFixed(1);
+  $("stShadow").textContent=(r.shadowRate*100).toFixed(1);
+  $("stTexel").textContent=dm.texel.toFixed(3);
+  $("vAz").textContent=state.az+"°";$("vEl").textContent=state.el+"°";
+  $("vBias").textContent=state.bias.toFixed(3);$("vSlope").textContent=state.slope.toFixed(2);
+  const cv=$("scene"),ctx=getCtx(cv);
+  if(ctx){
+    const W=cv.width,cellPx=W/r.N;
+    for(let j=0;j<r.N;j++)for(let i=0;i<r.N;i++){
+      const s=r.shade[j*r.N+i];
+      if(s<0)continue;
+      const checker=((i>>3)+(j>>3))%2?8:0;
+      const base=150+checker, val=Math.round(base*(1-0.78*s));
+      ctx.fillStyle=`rgb(${val},${Math.round(val*0.94)},${Math.round(val*0.82)})`;
+      ctx.fillRect(i*cellPx,j*cellPx,cellPx+1,cellPx+1);
+    }
+    const px=x=>(x+r.half)/(2*r.half)*W;
+    for(const b of state.boxes){
+      const t=clamp(b.h/3.6,0,1);
+      ctx.fillStyle=`rgb(${Math.round(90+120*t)},${Math.round(130+70*t)},${Math.round(190-40*t)})`;
+      ctx.fillRect(px(b.minX),px(b.minZ),px(b.maxX)-px(b.minX),px(b.maxZ)-px(b.minZ));
+      ctx.strokeStyle="rgba(10,12,18,.7)";ctx.strokeRect(px(b.minX),px(b.minZ),px(b.maxX)-px(b.minX),px(b.maxZ)-px(b.minZ));
+      ctx.fillStyle="#0c0e13";ctx.font="bold 15px system-ui";
+      ctx.fillText("h="+b.h.toFixed(1),px(b.minX)+6,px(b.minZ)+20);
+    }
+    /* 光線水平方向箭頭（由光源指向場景 = -L 的水平投影） */
+    const cx=W/2,cy=W/2,len=90;
+    const dx=-basis.L.x,dz=-basis.L.z,dl=Math.hypot(dx,dz)||1;
+    ctx.strokeStyle="#ffb84d";ctx.lineWidth=4;ctx.beginPath();
+    ctx.moveTo(cx-dx/dl*len,cy-dz/dl*len);ctx.lineTo(cx+dx/dl*len,cy+dz/dl*len);ctx.stroke();
+    ctx.fillStyle="#ffb84d";ctx.beginPath();
+    ctx.arc(cx-dx/dl*len,cy-dz/dl*len,10,0,7);ctx.fill();
+  }
+  const dc=$("depth"),dctx=getCtx(dc);
+  if(dctx&&$("chkDepth").checked){
+    dc.style.display="block";
+    const img=dctx.createImageData(dm.res,dm.res);
+    let mn=Infinity,mx=-Infinity;
+    for(const v of dm.map){if(v<mn)mn=v;if(v>mx)mx=v;}
+    for(let k=0;k<dm.map.length;k++){
+      const t=mx>mn?(dm.map[k]-mn)/(mx-mn):0; /* 近=亮 */
+      const g=Math.round(255*(1-t));
+      img.data[k*4]=g;img.data[k*4+1]=Math.round(g*0.85);img.data[k*4+2]=Math.round(g*0.6);img.data[k*4+3]=255;
+    }
+    const off=document.createElement("canvas");off.width=dm.res;off.height=dm.res;
+    const octx=getCtx(off);
+    if(octx){octx.putImageData(img,0,0);dctx.imageSmoothingEnabled=false;
+      dctx.clearRect(0,0,dc.width,dc.height);dctx.drawImage(off,0,0,dc.width,dc.height);}
+  }else if(dc){dc.style.display=$("chkDepth").checked?"block":"none";}
+}
+function syncInputs(){
+  $("rngAz").value=state.az;$("rngEl").value=state.el;$("rngBias").value=state.bias;
+  $("rngSlope").value=state.slope;$("selPcf").value=String(state.pcf);$("selRes").value=String(state.res);
+}
+function applyPreset(name){
+  const p=PRESETS[name];if(!p)throw new Error("unknown preset: "+name);
+  Object.assign(state,p);syncInputs();draw();
+  document.querySelectorAll("[data-preset]").forEach(b=>b.classList.toggle("on",b.dataset.preset===name));
+}
+$("rngAz").addEventListener("input",e=>{state.az=+e.target.value;draw();});
+$("rngEl").addEventListener("input",e=>{state.el=+e.target.value;draw();});
+$("rngBias").addEventListener("input",e=>{state.bias=+e.target.value;draw();});
+$("rngSlope").addEventListener("input",e=>{state.slope=+e.target.value;draw();});
+$("selPcf").addEventListener("change",e=>{state.pcf=+e.target.value;draw();});
+$("selRes").addEventListener("change",e=>{state.res=+e.target.value;draw();});
+$("chkDepth").addEventListener("change",draw);
+document.querySelectorAll("[data-preset]").forEach(b=>b.addEventListener("click",()=>applyPreset(b.dataset.preset)));
+/* 拖曳主畫面移動光源：水平改方位、垂直改仰角 */
+(function(){
+  const cv=$("scene");let drag=null;
+  cv.addEventListener("pointerdown",e=>{drag={x:e.clientX,y:e.clientY,az:state.az,el:state.el};cv.setPointerCapture&&e.pointerId!==undefined&&cv.setPointerCapture(e.pointerId);});
+  cv.addEventListener("pointermove",e=>{if(!drag)return;
+    state.az=clamp(drag.az+(e.clientX-drag.x)*0.4,-180,180);
+    state.el=clamp(drag.el-(e.clientY-drag.y)*0.3,12,85);
+    syncInputs();draw();});
+  const end=()=>drag=null;
+  cv.addEventListener("pointerup",end);cv.addEventListener("pointercancel",end);
+})();
+syncInputs();draw();
+
+window.__app={lightBasis,worldToLight,lightToWorld,rayAABB,castDepth,buildDepthMap,
+  compareDepth,sampleShadow,groundTruthShadow,renderGround,applyPreset,PRESETS,state,
+  DEFAULT_BOXES,EXTENT,clamp,dot,cross,norm};
+</script>
+</body>
+</html>
